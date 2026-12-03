@@ -1,0 +1,23 @@
+# Runtime state and secrets
+data/
+.env
+*.jks
+*.keystore
+*.pass
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Builds and local artifacts
+*.apk
+*.apkm
+*.xapk
+*.apks
+*.mpp
+*.rvp
+dist/
+build/

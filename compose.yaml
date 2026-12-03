@@ -1,0 +1,53 @@
+services:
+  patchdeck:
+    build:
+      context: .
+      args:
+        UID: ${PATCHDECK_UID:-1000}
+        GID: ${PATCHDECK_GID:-1000}
+    image: patchdeck:local
+    container_name: patchdeck
+    restart: unless-stopped
+    init: true
+    ports:
+      - "127.0.0.1:${PATCHDECK_HOST_PORT:-3180}:8080"
+    env_file:
+      - .env
+    dns:
+      - ${PATCHDECK_DNS_1:-1.1.1.1}
+      - ${PATCHDECK_DNS_2:-8.8.8.8}
+    environment:
+      PATCHDECK_DATA_DIR: /data
+      PATCHDECK_PORT: "8080"
+      PATCHDECK_TZ: ${PATCHDECK_TZ:-Europe/Rome}
+      PATCHDECK_JAVA_OPTS: ${PATCHDECK_JAVA_OPTS:--Xmx3g}
+      PATCHDECK_MAX_UPLOAD_MB: ${PATCHDECK_MAX_UPLOAD_MB:-500}
+    user: "${PATCHDECK_UID:-1000}:${PATCHDECK_GID:-1000}"
+    volumes:
+      - ./data:/data
+    mem_limit: ${PATCHDECK_MEM_LIMIT:-4g}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 20s
+      retries: 3
+
+  # Optional: self-hosted Telegram Bot API server, required only for APKs over
+  # the cloud Bot API's 50 MB upload limit. Start with:
+  #   docker compose --profile telegram-local up -d
+  # Then set Settings -> Telegram -> Bot API base to http://telegram-bot-api:8081
+  # and add TELEGRAM_API_ID / TELEGRAM_API_HASH to .env.
+  telegram-bot-api:
+    profiles: ["telegram-local"]
+    image: aiogram/telegram-bot-api:latest
+    container_name: patchdeck-telegram-bot-api
+    restart: unless-stopped
+    environment:
+      TELEGRAM_API_ID: ${TELEGRAM_API_ID:-}
+      TELEGRAM_API_HASH: ${TELEGRAM_API_HASH:-}
+      TELEGRAM_LOCAL: "1"
+    volumes:
+      - ./telegram-bot-api:/var/lib/telegram-bot-api
+    ports:
+      - "127.0.0.1:8081:8081"
