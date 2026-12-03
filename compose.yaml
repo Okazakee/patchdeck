@@ -49,5 +49,3 @@ services:
       TELEGRAM_LOCAL: "1"
     volumes:
       - ./telegram-bot-api:/var/lib/telegram-bot-api
-    ports:
-      - "127.0.0.1:8081:8081"

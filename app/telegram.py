@@ -8,6 +8,7 @@ import mimetypes
 import os
 import secrets
 import ssl
+import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -114,11 +115,29 @@ class TelegramClient:
             headers={"Content-Type": "application/x-www-form-urlencoded", "User-Agent": "PatchDeck/0.1"},
         )
         context = ssl.create_default_context() if parsed.scheme == "https" else None
-        try:
-            with urllib.request.urlopen(req, timeout=60, context=context) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except Exception as exc:
-            raise DeliveryError(redact(str(exc))) from exc
+        last_error: Exception | None = None
+        for attempt in range(4):
+            try:
+                with urllib.request.urlopen(req, timeout=60, context=context) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                break
+            except urllib.error.HTTPError as exc:
+                body = ""
+                try:
+                    body = exc.read(2048).decode("utf-8", "replace")
+                except Exception:
+                    pass
+                last_error = DeliveryError(redact(body or f"HTTP {exc.code}"))
+                if exc.code not in {429, 500, 502, 503, 504} or attempt == 3:
+                    raise last_error from exc
+                time.sleep(min(30, 2 ** attempt))
+            except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
+                last_error = DeliveryError(redact(str(exc)))
+                if attempt == 3:
+                    raise last_error from exc
+                time.sleep(1.5 * (attempt + 1))
+        else:
+            raise last_error or DeliveryError("Telegram request failed")
         if not data.get("ok"):
             raise DeliveryError(redact(data.get("description") or "Telegram API error"))
         return data.get("result") or {}

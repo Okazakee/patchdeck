@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .config import APP_NAME, VERSION, Config
 from .db import Database
+from .jobs import BusyError
 from .metadata import (
     allowed_versions,
     custom_selection,
