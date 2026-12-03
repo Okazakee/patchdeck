@@ -98,6 +98,7 @@ Runtime settings live in SQLite and are editable from **Settings**. Environment 
 - `PATCHDECK_JAVA_OPTS` — JVM heap, default `-Xmx4g`; compose uses `-Xmx3g` inside a 4 GB limit.
 - `PATCHDECK_GITHUB_TOKEN` — optional GitHub API token, raises source-refresh rate limits.
 - `PATCHDECK_MAX_UPLOAD_MB` — manual upload limit.
+- `TELEGRAM_BOT_TOKEN` — optional environment fallback for the bot token. Keep real secrets out of the service `.env` and compose file; this deployment stores the token in `~/hermes-workspace/.secrets/patchdeck.env` (mode `0600`).
 
 Everything persistent is under the data directory:
 
@@ -157,7 +158,7 @@ The scheduler queues a normal build; the deterministic fingerprint (app version,
 
 ## Telegram
 
-Configure the bot token, default chat ID and optional forum topic in **Settings**. Per-profile destinations override the global one. `GET/PATCH /api/settings` never returns the token.
+Configure the bot token, default chat ID and optional forum topic in **Settings**. The token can also come from `TELEGRAM_BOT_TOKEN` in the environment; this deployment keeps it in `~/hermes-workspace/.secrets/patchdeck.env`, not in the service `.env`. Per-profile destinations override the global one. `GET/PATCH /api/settings` never returns the token.
 
 The cloud Bot API allows 50 MB per document; YouTube-sized APKs will exceed it. For larger files, run the optional local Bot API profile:
 

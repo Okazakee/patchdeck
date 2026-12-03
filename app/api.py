@@ -1011,7 +1011,7 @@ class Api:
     # -- settings --------------------------------------------------------
     def settings_view(self) -> dict:
         settings = self.ctx.db.settings()
-        token = settings.get("telegram_token", "")
+        token = settings.get("telegram_token", "") or os.environ.get("TELEGRAM_BOT_TOKEN", "")
         public = {key: value for key, value in settings.items() if key != "telegram_token"}
         public.update(
             {

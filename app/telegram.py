@@ -48,7 +48,8 @@ class TelegramClient:
     def settings(self) -> dict:
         return {
             "enabled": self.db.get_bool("telegram_enabled", False),
-            "token": self.db.get_setting("telegram_token", "").strip(),
+            "token": self.db.get_setting("telegram_token", "").strip()
+            or os.environ.get("TELEGRAM_BOT_TOKEN", "").strip(),
             "chat_id": self.db.get_setting("telegram_chat_id", "").strip(),
             "api_base": (self.db.get_setting("telegram_api_base", CLOUD_API).strip() or CLOUD_API).rstrip("/"),
             "topic_id": self.db.get_setting("telegram_topic_id", "").strip(),
