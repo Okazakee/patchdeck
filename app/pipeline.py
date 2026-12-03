@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .apk import ApkError, ApkInfo, inspect_apk, validate_source_apk, verify_apk_signature
+from .apk import ApkError, ApkInfo, extract_base_apk, inspect_apk, validate_source_apk, verify_apk_signature
 from .config import Config
 from .db import Database
 from .metadata import (
@@ -22,6 +23,7 @@ from .patcher import CliError, MorpheCli
 from .providers import Candidate, ProviderError, ProviderManager, parse_arch_prefs
 from .signing import KeystoreInfo, ensure_keystore
 from .sources import SourceError, SourceManager
+from .split import requires_splits, sign_apk, universalize_apk
 from .telegram import DeliveryError, TelegramClient
 from .util import (
     atomic_json,
@@ -453,6 +455,104 @@ class Pipeline:
             raise PipelineError("Uploaded APK was not found")
         return path
 
+    def _base_from_bundle(self, bundle_path: Path, workdir: Path, log) -> tuple[Path, ApkInfo]:
+        base_path = workdir / "base.apk"
+        try:
+            extract_base_apk(bundle_path, base_path)
+            base_info = inspect_apk(base_path)
+        except (ApkError, OSError) as exc:
+            raise PipelineError(f"Could not extract the base APK from the split bundle: {exc}") from exc
+        log(f"Split bundle: using base {base_path.name} ({base_info.version_name}, ABIs: {', '.join(base_info.abis) or 'none'})")
+        return base_path, base_info
+
+    def _merge_bundle_universal(self, bundle_path: Path, workdir: Path, log) -> tuple[Path, ApkInfo] | None:
+        """Merge XAPK/APKM splits into a stock universal APK with APKEditor."""
+        if not Path(self.cfg.apkeditor_jar).exists():
+            log("APKEditor is not available; falling back to base+ABI split handling")
+            return None
+        raw = workdir / "input-universal-unsigned.apk"
+        signed = workdir / "input-universal.apk"
+        try:
+            proc = subprocess.run(
+                [
+                    self.cfg.java,
+                    "-jar",
+                    self.cfg.apkeditor_jar,
+                    "m",
+                    "-i",
+                    str(bundle_path),
+                    "-o",
+                    str(raw),
+                    "-clean-meta",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=self.db.get_int("build_timeout_seconds", 3600),
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            log(f"APKEditor merge failed: {exc}")
+            return None
+        if proc.returncode != 0 or not raw.exists():
+            log(f"APKEditor merge failed: {(proc.stderr or proc.stdout or '').strip()[-800:]}")
+            return None
+        try:
+            info = inspect_apk(raw)
+            if info.kind != "apk":
+                raise ApkError("APKEditor output is not a standalone APK")
+            if requires_splits(info):
+                raise ApkError("APKEditor output still declares split requirements")
+            sign_apk(
+                java=self.cfg.java,
+                apksigner_jar=self.cfg.apksigner_jar,
+                keystore_path=self.keystore.path,
+                keystore_password=self.keystore.password,
+                keystore_alias=self.keystore.alias,
+                input_apk=raw,
+                output_apk=signed,
+            )
+            signed_info = inspect_apk(signed)
+        except Exception as exc:
+            log(f"APKEditor output rejected: {exc}")
+            raw.unlink(missing_ok=True)
+            signed.unlink(missing_ok=True)
+            return None
+        finally:
+            raw.unlink(missing_ok=True)
+        log(f"Split bundle merged into universal APK ({signed.stat().st_size} bytes)")
+        return signed, signed_info
+
+    def _find_split_bundle(
+        self,
+        profile: dict,
+        plan: Plan,
+        version: str,
+        workdir: Path,
+        log,
+    ) -> Path | None:
+        """Find an XAPK/APKM for a standalone split base and return its path."""
+        try:
+            candidates = self.providers.find(
+                package=plan.package,
+                versions={version},
+                arch_prefs=plan.arch_prefs,
+                apk_file_type="APKM",
+                app_name=plan.app_name,
+                provider_order=profile.get("provider_order"),
+                log=log,
+            )
+        except ProviderError as exc:
+            log(f"Split bundle lookup failed: {exc}")
+            return None
+        for candidate in candidates:
+            if candidate.kind != "bundle" or candidate.version != version:
+                continue
+            downloaded = self._download_candidate(candidate, workdir, plan, log)
+            if downloaded:
+                path, info = downloaded
+                if info.kind == "bundle":
+                    return path
+        return None
+
     # -- jobs ------------------------------------------------------------
     def check(self, profile: dict, log) -> dict:
         plan = self.resolve_plan(profile, log)
@@ -526,6 +626,8 @@ class Pipeline:
             plan = self.resolve_plan(profile, log, allow_no_candidate=bool(upload_id))
             previous_version = profile.get("last_app_version")
             input_path: Path | None = None
+            input_for_cli: Path | None = None
+            bundle_path: Path | None = None
             info: ApkInfo | None = None
 
             if upload_id:
@@ -571,6 +673,41 @@ class Pipeline:
 
             if info is None or input_path is None:
                 raise PipelineError("No input APK is available")
+
+            # Split bundles (XAPK/APKM) contain a base APK plus config splits.
+            # Patch the base, but keep the bundle so its ABI libraries can be
+            # merged into a standalone universal APK after patching.
+            if info.kind == "bundle":
+                bundle_path = input_path
+                merged = self._merge_bundle_universal(bundle_path, workdir, log)
+                if merged:
+                    input_for_cli, info = merged
+                    bundle_path = None
+                else:
+                    input_for_cli, info = self._base_from_bundle(bundle_path, workdir, log)
+            elif requires_splits(info):
+                if upload_id or plan.manual_url:
+                    raise PipelineError(
+                        "The supplied APK is a split base (requiredSplitTypes) without its split files. "
+                        "Upload an XAPK/APKM bundle or use a provider that offers one."
+                    )
+                bundle_path = self._find_split_bundle(profile, plan, info.version_name, workdir, log)
+                if not bundle_path:
+                    raise PipelineError(
+                        f"Split base {info.version_name} requires split files, but no XAPK/APKM "
+                        "for this version could be downloaded"
+                    )
+                merged = self._merge_bundle_universal(bundle_path, workdir, log)
+                if merged:
+                    input_for_cli, info = merged
+                    bundle_path = None
+                else:
+                    input_for_cli, info = self._base_from_bundle(bundle_path, workdir, log)
+            else:
+                input_for_cli = input_path
+
+            if input_for_cli is None:
+                raise PipelineError("No input APK is available for patching")
             if plan.allowed_versions and info.version_name not in plan.allowed_versions:
                 raise PipelineError(
                     f"Input APK version {info.version_name} is not in the supported set: "
@@ -616,7 +753,7 @@ class Pipeline:
                 sources=plan.sources,
                 selected=plan.selected,
                 disabled=plan.disabled,
-                input_apk=input_path,
+                input_apk=input_for_cli,
                 output_apk=output_path,
                 result_path=result_path,
                 options_path=options_path,
@@ -658,7 +795,41 @@ class Pipeline:
                 raise PipelineError(
                     "Patched APK is not signed with the persistent PatchDeck keystore"
                 )
-            out_info = inspect_apk(output_path)
+
+            patched_info = inspect_apk(output_path)
+            if requires_splits(patched_info) and not bundle_path:
+                raise PipelineError(
+                    "Patched APK requires split files but no XAPK/APKM bundle is available; "
+                    "refusing to publish an un-installable base APK"
+                )
+            if bundle_path:
+                universal_path = workdir / "patched-universal.apk"
+                log("Merging split ABI libraries and removing split requirements (universal APK)...")
+                universalize_apk(
+                    output_path,
+                    bundle_path,
+                    universal_path,
+                    expected_abis=plan.arch_prefs,
+                    java=self.cfg.java,
+                    apksigner_jar=self.cfg.apksigner_jar,
+                    keystore_path=self.keystore.path,
+                    keystore_password=self.keystore.password,
+                    keystore_alias=self.keystore.alias,
+                )
+                os.replace(universal_path, output_path)
+                signature = verify_apk_signature(
+                    output_path,
+                    java=self.cfg.java,
+                    apksigner_jar=self.cfg.apksigner_jar,
+                )
+                if not signature["verified"]:
+                    raise PipelineError(f"Universal APK signature verification failed: {signature['error']}")
+                if self.keystore.sha256 not in signature["cert_sha256"]:
+                    raise PipelineError("Universal APK is not signed with the persistent PatchDeck keystore")
+                patched_info = inspect_apk(output_path)
+                log(f"Universal APK ready ({output_path.stat().st_size} bytes)")
+
+            out_info = patched_info
             if out_info.version_name and out_info.version_name != info.version_name:
                 raise PipelineError(
                     f"Patched APK version changed from {info.version_name} to {out_info.version_name}"

@@ -12,8 +12,9 @@ It is deliberately small: Python standard library only, SQLite, a vanilla HTML/C
 - Manages **patch sources**: GitHub/GitLab repositories, Morphe metadata JSON URLs, and local `.mpp`/`.rvp` bundles.
 - Reads the official `patches-list.json` metadata when available and falls back to the CLI's `list-patches` output for third-party bundles.
 - Resolves the newest app version that is actually supported by all selected patches.
-- Downloads the original APK/APKM/XAPK from archive.org or APKPure, validates package, version, ABI and signing certificate.
+- Downloads the original APK/APKM/XAPK from archive.org, APKPure or (opt-in per profile) APKMirror through a FlareSolverr sidecar, validates package, version, ABI and signing certificate.
 - Runs Morphe CLI sequentially, signs with a persistent keystore, verifies the signed APK, and stores it atomically.
+- Converts split-base results into standalone universal APKs: merges the bundle's ABI native libraries, removes the split requirements from the binary manifest, enables native-library extraction and re-signs before delivery.
 - Skips builds when the deterministic fingerprint has not changed.
 - Sends successful builds to Telegram, with retry support and an optional self-hosted Bot API server for files over 50 MB.
 - Exposes every operation through a JSON REST API, plus a no-build-step web UI.
@@ -135,12 +136,13 @@ Provider order defaults to `archive_org,apkpure` and is configurable globally or
 
 - **archive.org** — the public `jhc-apks` item. It provides exact app versions and architecture-specific or universal files, with no CAPTCHA and no browser automation. This is the primary source.
 - **APKPure** — `apkpure.net` version pages plus the `d.apkpure.com` versionCode download endpoint. Used as a fallback and for versions not present in the archive.
+- **APKMirror** — opt-in per profile (`provider_order=apkmirror`). It uses a FlareSolverr sidecar to solve Cloudflare, then `curl_cffi` with the returned cookies to download the signed bundle. This is the fallback for packages where APKPure only serves a 32-bit split (X/Twitter).
 - **Manual URL** — a direct APK/APKM/XAPK URL stored on the profile.
 - **Manual upload** — upload an authorized APK from the profile page; the build uses it instead of discovery.
 
 APKMirror is intentionally not implemented. From this VPS it returns HTTP 403 and requires a browser/FlareSolverr-style workaround, which conflicts with the "no browser automation as a mandatory dependency" constraint. Google Play download libraries were rejected because they require account credentials and add ToS/operational risk.
 
-Every downloaded source APK is checked for package name, version name, architecture, ZIP integrity and, when the metadata supplies it, the original signing certificate. A split bundle is rejected when the patches require a standalone APK; `APKM` sources prefer split bundles. The Morphe CLI performs split merging where supported.
+Every downloaded source APK is checked for package name, version name, architecture, ZIP integrity and, when the metadata supplies it, the original signing certificate. A split bundle is accepted; its base is patched and its ABI native libraries are merged into a universal APK. A standalone split base without the matching bundle is rejected instead of being published as an un-installable APK. `APKM` sources prefer split bundles.
 
 ## Application profiles and patches
 
@@ -241,10 +243,10 @@ The container runs the officially downloaded Morphe CLI and the patch bundles yo
 
 ## Known limitations
 
-- APKMirror is not supported (datacenter 403/browser solver).
+- APKMirror is opt-in and requires a reachable FlareSolverr sidecar; it is not in the default provider order.
 - The archive.org catalog does not contain every app/version; APKPure is best-effort and can rate-limit or change markup.
 - Google Play downloads, ADB installs and root/Magisk module generation are out of scope.
-- Split bundle conversion is delegated to the Morphe CLI. When a patch set requires a standalone APK and only a split bundle exists, the build reports the limitation rather than fabricating a broken APK.
+- Split-base conversion uses APKEditor for full-resource universal APKs; the internal ABI-only helper is a fallback when APKEditor is unavailable. A standalone split base without the matching bundle is rejected.
 - Telegram cloud delivery is limited to 50 MB per file; use the optional local Bot API server.
 - Third-party `.mpp` bundles without `patches-list.json` expose less metadata (notably experimental flags and original signing certificates).
 - The web UI has no multi-user accounts: one API token, intended for a private self-hosted deployment.

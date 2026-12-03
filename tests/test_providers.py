@@ -46,6 +46,27 @@ class ProviderTests(unittest.TestCase):
             reddit = provider.find("com.reddit.frontpage", {"2026.40.0"}, ["arm64-v8a"])
             self.assertEqual(reddit[0].kind, "bundle")
 
+    def test_apkpure_accepts_release_channel_versions(self):
+        from app.providers import ApkPureProvider
+
+        provider = ApkPureProvider()
+        with patch.object(
+            provider,
+            "_fetch_versions",
+            return_value=[
+                {"version": "2026.11.20-release", "version_code": 381130},
+                {"version": "2026.11.19-SECONDARY", "version_code": 381129},
+            ],
+        ):
+            candidates = provider.find(
+                "com.example.app",
+                {"2026.11.20-release", "2026.11.19-SECONDARY"},
+                ["arm64-v8a"],
+                app_name="Example",
+                apk_file_type="APKM",
+            )
+        self.assertEqual([candidate.version for candidate in candidates], ["2026.11.20-release"])
+
     def test_apk_required_filters_bundles(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Config.from_env(Path(tmp) / "data")

@@ -28,6 +28,8 @@ class Config:
     java_opts: list[str] = field(default_factory=lambda: ["-Xmx4g"])
     cli_jar: Path = Path("/opt/morphe/morphe-desktop.jar")
     apksigner_jar: Path = Path("/opt/morphe/apksigner.jar")
+    apkeditor_jar: Path = Path("/opt/morphe/APKEditor.jar")
+    flaresolverr_url: str = ""
     token: str = ""
     token_path: Path | None = None
     db_path: Path | None = None
@@ -56,6 +58,8 @@ class Config:
             java_opts=java_opts,
             cli_jar=Path(os.environ.get("PATCHDECK_CLI_JAR", "/opt/morphe/morphe-desktop.jar")),
             apksigner_jar=Path(os.environ.get("PATCHDECK_APKSIGNER_JAR", "/opt/morphe/apksigner.jar")),
+            apkeditor_jar=Path(os.environ.get("PATCHDECK_APKEDITOR_JAR", "/opt/morphe/APKEditor.jar")),
+            flaresolverr_url=os.environ.get("PATCHDECK_FLARESOLVERR_URL", "").strip(),
             max_upload_mb=int(os.environ.get("PATCHDECK_MAX_UPLOAD_MB", "500")),
             source_refresh_hours=int(os.environ.get("PATCHDECK_SOURCE_REFRESH_HOURS", "12")),
         )

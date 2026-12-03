@@ -116,6 +116,31 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(any(profile["id"] == profile_id for profile in data["profiles"]))
 
+    def test_update_profile_schedule(self):
+        status, data = self.request(
+            "POST",
+            "/api/profiles",
+            {
+                "name": "Scheduled",
+                "package": "com.example.scheduled",
+                "source_ids": [],
+                "channel": "stable",
+                "arch": "arm64-v8a",
+                "schedule": "manual",
+                "patch_mode": "default",
+            },
+        )
+        self.assertEqual(status, 201)
+        profile_id = data["profile"]["id"]
+        status, data = self.request(
+            "PATCH",
+            f"/api/profiles/{profile_id}",
+            {"schedule": "monthly", "schedule_time": "04:00", "timezone": "Europe/Rome"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["profile"]["schedule"], "monthly")
+        self.assertIsNotNone(data["profile"]["next_run_at"])
+
     def test_static_index(self):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         conn.request("GET", "/")

@@ -655,6 +655,7 @@ def build_fingerprint(
         "app_version": app_version,
         "arch": arch,
         "mode": mode,
+        "split_support": 1,
         "cli_version": cli_version,
         "cert_sha256": cert_sha256,
         "sources": sorted(

@@ -224,8 +224,9 @@ class ApkPureProvider:
         candidates = []
         for pair in wanted[:12]:
             version = pair["version"]
-            # Skip -SECONDARY variants: they are not the canonical package build.
-            if "-" in version and not re.match(r"^\d+(\.\d+)*$", version):
+            # Skip APKPure -SECONDARY variants (non-canonical package builds),
+            # but keep real release channels such as -release and -prod.
+            if "SECONDARY" in version.upper():
                 continue
             split = (apk_file_type or "").upper() == "APKM"
             endpoint = f"{APKPURE_DL}/b/{'XAPK' if split else 'APK'}/{package}"
@@ -256,13 +257,16 @@ class ProviderManager:
         self.db = db
         self.archive = ArchiveOrgProvider()
         self.apkpure = ApkPureProvider()
+        from .apkmirror import ApkMirrorProvider
+
+        self.apkmirror = ApkMirrorProvider(cfg)
 
     def order(self, override: str | None = None) -> list[str]:
         value = (override or "").strip() or self.db.get_setting("providers", "archive_org,apkpure")
         result = []
         for part in value.split(","):
             name = part.strip()
-            if name in {"archive_org", "apkpure"} and name not in result:
+            if name in {"archive_org", "apkpure", "apkmirror"} and name not in result:
                 result.append(name)
         return result or ["archive_org", "apkpure"]
 
@@ -286,6 +290,10 @@ class ProviderManager:
                     found = self.archive.find(package, allowed, arch_prefs)
                 elif name == "apkpure":
                     found = self.apkpure.find(
+                        package, allowed, arch_prefs, app_name=app_name, apk_file_type=apk_file_type
+                    )
+                elif name == "apkmirror":
+                    found = self.apkmirror.find(
                         package, allowed, arch_prefs, app_name=app_name, apk_file_type=apk_file_type
                     )
                 else:
@@ -325,6 +333,9 @@ class ProviderManager:
 
     def download(self, candidate: Candidate, dest: Path, log=None) -> Path:
         max_mb = self.db.get_int("max_download_mb", 500)
+        max_bytes = max(1, max_mb) * 1024 * 1024
+        if candidate.provider == "apkmirror":
+            return self.apkmirror.download(candidate, dest, max_bytes=max_bytes, log=log)
         if log:
             log(f"Downloading {candidate.filename} from {candidate.provider} ({human_size(candidate.size or 0)})")
         headers = {"User-Agent": CHROME_UA, **candidate.headers}

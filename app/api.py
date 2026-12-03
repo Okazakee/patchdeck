@@ -919,6 +919,7 @@ class Api:
         existing = self.get_profile(profile_id)
         data = self._validate_profile(body, existing)
         now = iso()
+        data["updated_at"] = now
         columns = [
             "name",
             "package",
@@ -1087,7 +1088,7 @@ class Api:
                 value = str(value)
             elif key == "providers":
                 names = [part.strip() for part in str(value).split(",") if part.strip()]
-                if any(name not in {"archive_org", "apkpure"} for name in names):
+                if any(name not in {"archive_org", "apkpure", "apkmirror"} for name in names):
                     raise ApiError(400, "Unknown provider in list", "validation_error")
                 value = ",".join(dict.fromkeys(names))
             self.ctx.db.set_setting(key, str(value))
