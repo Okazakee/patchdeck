@@ -47,6 +47,7 @@ pd "$PD/api/sources"
 pd "$PD/api/jobs?limit=20"
 pd "$PD/api/jobs/42"
 pd "$PD/api/jobs/42/log?full=1"
+pd "$PD/api/artifacts/7/deliveries"   # persistent delivery ledger (SHA + destination)
 pd "$PD/api/settings"                  # telegram_token is never returned
 ```
 
@@ -147,6 +148,7 @@ Cloud Telegram accepts up to 50 MB. If the artifact is larger, the build succeed
 - Use `patchdeck` as the only write path; do not `docker exec` into SQLite.
 - Confirm before deleting a profile, source or artifact.
 - Do not start a build while one is running for the same profile; use the job queue.
-- A successful build does not imply Telegram succeeded; check `deliveries`.
+- A successful build does not imply Telegram succeeded; check `deliveries` / the persistent delivery ledger.
+- Never delete or rewrite `delivery_history`; it prevents duplicate uploads after a restart or migration.
 - Never include API/bot tokens, keystore passwords, or raw APK contents in chat.
 - The service is for authorized application modification on Cristian's own devices.
