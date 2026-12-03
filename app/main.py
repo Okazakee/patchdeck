@@ -56,7 +56,12 @@ def main() -> int:
     runner = JobRunner(cfg, db, pipeline)
     runner.start()
     scheduler = Scheduler(db, runner)
-    scheduler.start()
+    # Set PATCHDECK_SCHEDULER=0 while staging a migration; the API stays up but
+    # no automatic builds run until the operator enables it.
+    if os.environ.get("PATCHDECK_SCHEDULER", "1").strip().lower() not in {"0", "false", "no", "off"}:
+        scheduler.start()
+    else:
+        log.warning("Scheduler disabled by PATCHDECK_SCHEDULER=0")
     ctx = AppContext(
         cfg=cfg,
         db=db,

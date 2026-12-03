@@ -287,7 +287,7 @@ chmod 600 data/keystore.pass data/api_token
 docker compose up -d
 ```
 
-Verify `/api/health`, the profile list, and `GET /api/artifacts/{id}/deliveries` before enabling the scheduler on the new host. **Never run both schedulers at once**: stop the old container first, or set every old profile to `schedule=disabled`. After the new instance is verified, remove the old deployment and keep the tarball as a rollback. The delivery ledger is enforced inside the copied database, so even a migrated artifact with the same SHA-256 will not be re-uploaded to a destination that already received it.
+Set `PATCHDECK_SCHEDULER=0` in the new host's `.env` while validating, then restart with `PATCHDECK_SCHEDULER=1` only after the old instance is stopped. Verify `/api/health`, the profile list, and `GET /api/artifacts/{id}/deliveries` before enabling the scheduler on the new host. **Never run both schedulers at once**: stop the old container first, or set every old profile to `schedule=disabled`. After the new instance is verified, remove the old deployment and keep the tarball as a rollback. The delivery ledger is enforced inside the copied database, so even a migrated artifact with the same SHA-256 will not be re-uploaded to a destination that already received it.
 
 ## Measured on the test VPS
 
