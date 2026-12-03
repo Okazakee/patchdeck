@@ -741,7 +741,10 @@ class Pipeline:
     def _delivery_records(self, artifact_id: int) -> list[dict]:
         return self.db.query("SELECT * FROM deliveries WHERE artifact_id=? ORDER BY id", (artifact_id,))
 
-    def _send_one(self, delivery: dict, artifact: dict, caption: str, log, retries: int = 3) -> dict:
+    def _send_one(
+        self, delivery: dict, artifact: dict, caption: str, log, retries: int = 3,
+        history_id: int | None = None,
+    ) -> dict:
         from .telegram import Destination
 
         destination = self.db.loads(delivery["destination_json"], {}) or {}
@@ -758,6 +761,8 @@ class Pipeline:
                     "UPDATE deliveries SET status='sent', attempts=attempts+1, error=NULL, message_id=?, updated_at=? WHERE id=?",
                     (str(result.get("message_id") or ""), iso(), delivery["id"]),
                 )
+                if history_id is not None:
+                    self.db.finish_delivery(history_id, "sent", str(result.get("message_id") or ""))
                 log(f"Telegram delivery to {dest.chat_id} succeeded (message {result.get('message_id')})")
                 return {"id": delivery["id"], "status": "sent", "message_id": result.get("message_id")}
             except DeliveryError as exc:
@@ -780,6 +785,8 @@ class Pipeline:
             "UPDATE deliveries SET status='failed', error=?, updated_at=? WHERE id=?",
             ((last_error or "delivery failed")[:1000], iso(), delivery["id"]),
         )
+        if history_id is not None:
+            self.db.finish_delivery(history_id, "failed", error=last_error or "delivery failed")
         log(f"Telegram delivery to {dest.chat_id} failed: {last_error}")
         return {"id": delivery["id"], "status": "failed", "error": last_error}
 
@@ -791,13 +798,31 @@ class Pipeline:
         caption = self.telegram.caption(profile, artifact, artifact.get("bundle_version") or "", previous_version)
         results = []
         for destination in destinations:
+            dest_json = destination.to_dict()
+            history, state = self.db.claim_delivery(
+                artifact, dest_json, destination.chat_id, destination.message_thread_id or ""
+            )
+            if state == "sent":
+                log(f"Telegram delivery to {destination.chat_id} already recorded; skipping duplicate upload")
+                results.append(
+                    {"id": history["id"], "status": "sent", "message_id": history.get("message_id"),
+                     "already_delivered": True}
+                )
+                continue
+            if state == "sending":
+                log(f"Telegram delivery to {destination.chat_id} is in an uncertain/interrupted state; skipping")
+                results.append(
+                    {"id": history["id"], "status": "skipped", "already_delivered": False,
+                     "reason": "delivery state is uncertain after an interrupted attempt"}
+                )
+                continue
             delivery_id = self.db.execute(
                 "INSERT INTO deliveries(artifact_id,destination_json,status,attempts,created_at,updated_at) "
                 "VALUES(?,?,?,?,?,?)",
-                (artifact["id"], self.db.dumps(destination.to_dict()), "pending", 0, iso(), iso()),
+                (artifact["id"], self.db.dumps(dest_json), "pending", 0, iso(), iso()),
             )
             row = self.db.query_one("SELECT * FROM deliveries WHERE id=?", (delivery_id,))
-            results.append(self._send_one(row, artifact, caption, log))
+            results.append(self._send_one(row, artifact, caption, log, history_id=history["id"]))
         return results
 
     def retry_deliveries(self, artifact_id: int, log) -> dict:
@@ -813,9 +838,28 @@ class Pipeline:
         caption = self.telegram.caption(profile, artifact, artifact.get("bundle_version") or "")
         existing = self._delivery_records(artifact_id)
         results = []
-        by_chat = {str((self.db.loads(row["destination_json"], {}) or {}).get("chat_id")): row for row in existing}
+        by_chat = {
+            (str((self.db.loads(row["destination_json"], {}) or {}).get("chat_id")),
+             str((self.db.loads(row["destination_json"], {}) or {}).get("message_thread_id") or "")): row
+            for row in existing
+        }
         for destination in destinations:
-            row = by_chat.get(destination.chat_id)
+            history, state = self.db.claim_delivery(
+                artifact, destination.to_dict(), destination.chat_id, destination.message_thread_id or ""
+            )
+            if state == "sent":
+                results.append(
+                    {"id": history["id"], "status": "sent", "message_id": history.get("message_id"),
+                     "already_delivered": True}
+                )
+                continue
+            if state == "sending":
+                results.append(
+                    {"id": history["id"], "status": "skipped",
+                     "reason": "delivery state is uncertain after an interrupted attempt"}
+                )
+                continue
+            row = by_chat.get((destination.chat_id, destination.message_thread_id or ""))
             if row is None:
                 delivery_id = self.db.execute(
                     "INSERT INTO deliveries(artifact_id,destination_json,status,attempts,created_at,updated_at) "
@@ -830,7 +874,7 @@ class Pipeline:
                 self.db.execute(
                     "UPDATE deliveries SET status='pending', updated_at=? WHERE id=?", (iso(), row["id"])
                 )
-            results.append(self._send_one(row, artifact, caption, log))
+            results.append(self._send_one(row, artifact, caption, log, history_id=history["id"]))
         return {"artifact_id": artifact_id, "deliveries": results}
 
     # -- retention -------------------------------------------------------

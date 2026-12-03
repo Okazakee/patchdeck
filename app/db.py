@@ -125,6 +125,27 @@ CREATE TABLE IF NOT EXISTS deliveries (
     FOREIGN KEY(artifact_id) REFERENCES artifacts(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_deliveries_artifact ON deliveries(artifact_id);
+
+-- Idempotency ledger. One row per exact APK content + Telegram destination.
+-- Kept after artifact retention/deletion so a restart or migration can never
+-- re-upload the same build to the same chat/topic.
+CREATE TABLE IF NOT EXISTS delivery_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    artifact_sha256 TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    message_thread_id TEXT NOT NULL DEFAULT '',
+    artifact_id INTEGER,
+    job_id INTEGER,
+    message_id TEXT,
+    status TEXT NOT NULL DEFAULT 'sending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    destination_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(artifact_sha256, chat_id, message_thread_id)
+);
+CREATE INDEX IF NOT EXISTS idx_delivery_history_status ON delivery_history(status);
 """
 
 DEFAULTS = {
@@ -184,8 +205,39 @@ class Database:
                     "INSERT OR IGNORE INTO settings(key, value, updated_at) VALUES(?,?,?)",
                     (key, value, now),
                 )
+            self._backfill_delivery_history(conn)
         finally:
             conn.close()
+
+    @staticmethod
+    def _backfill_delivery_history(conn: sqlite3.Connection) -> None:
+        """Import legacy sent deliveries without ever inventing a duplicate send."""
+        rows = conn.execute(
+            "SELECT d.id, d.artifact_id, d.destination_json, d.message_id, d.attempts, "
+            "d.created_at, d.updated_at, a.sha256, a.job_id "
+            "FROM deliveries d JOIN artifacts a ON a.id=d.artifact_id "
+            "WHERE d.status='sent' AND d.message_id IS NOT NULL"
+        ).fetchall()
+        for row in rows:
+            try:
+                destination = json.loads(row["destination_json"] or "{}")
+            except (TypeError, ValueError):
+                destination = {}
+            chat_id = str(destination.get("chat_id") or "").strip()
+            if not chat_id:
+                continue
+            thread_id = str(destination.get("message_thread_id") or "").strip()
+            conn.execute(
+                "INSERT OR IGNORE INTO delivery_history("
+                "artifact_sha256,chat_id,message_thread_id,artifact_id,job_id,message_id,"
+                "status,attempts,destination_json,created_at,updated_at"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    row["sha256"], chat_id, thread_id, row["artifact_id"], row["job_id"],
+                    str(row["message_id"]), "sent", int(row["attempts"] or 0),
+                    row["destination_json"], row["created_at"], row["updated_at"],
+                ),
+            )
 
     def execute(self, sql: str, params: tuple | list = ()) -> int:
         conn = self.connect()
@@ -229,6 +281,70 @@ class Database:
 
     def get_bool(self, key: str, default: bool = False) -> bool:
         return self.get_setting(key, "1" if default else "0").lower() in {"1", "true", "yes", "on"}
+
+    # Delivery idempotency ------------------------------------------------
+    def get_delivery_history(
+        self, artifact_sha256: str, chat_id: str, message_thread_id: str = ""
+    ) -> dict | None:
+        return self.query_one(
+            "SELECT * FROM delivery_history WHERE artifact_sha256=? AND chat_id=? AND message_thread_id=?",
+            (str(artifact_sha256), str(chat_id), str(message_thread_id or "")),
+        )
+
+    def claim_delivery(
+        self, artifact: dict, destination: dict, chat_id: str, message_thread_id: str = ""
+    ) -> tuple[dict, str]:
+        """Claim an (APK, destination) pair. Returns (row, state).
+
+        state is "sent" (never upload again), "sending" (already in flight or an
+        interrupted attempt, never auto-resend) or "claimed" (safe to upload).
+        """
+        sha = str(artifact.get("sha256") or "").strip()
+        chat_id = str(chat_id or "").strip()
+        thread_id = str(message_thread_id or "").strip()
+        if not sha or not chat_id:
+            raise ValueError("delivery history requires artifact sha256 and chat_id")
+        now = iso()
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM delivery_history WHERE artifact_sha256=? AND chat_id=? AND message_thread_id=?",
+                (sha, chat_id, thread_id),
+            ).fetchone()
+            if row is not None:
+                if row["status"] == "sent":
+                    return dict(row), "sent"
+                if row["status"] == "sending":
+                    return dict(row), "sending"
+                conn.execute(
+                    "UPDATE delivery_history SET status='sending', attempts=attempts+1, "
+                    "error=NULL, updated_at=? WHERE id=?",
+                    (now, row["id"]),
+                )
+            else:
+                conn.execute(
+                    "INSERT INTO delivery_history("
+                    "artifact_sha256,chat_id,message_thread_id,artifact_id,job_id,status,"
+                    "attempts,destination_json,created_at,updated_at"
+                    ") VALUES(?,?,?,?,?, 'sending', 1, ?,?,?)",
+                    (
+                        sha, chat_id, thread_id, artifact.get("id"), artifact.get("job_id"),
+                        self.dumps(destination), now, now,
+                    ),
+                )
+            row = conn.execute(
+                "SELECT * FROM delivery_history WHERE artifact_sha256=? AND chat_id=? AND message_thread_id=?",
+                (sha, chat_id, thread_id),
+            ).fetchone()
+            return dict(row), "claimed"
+
+    def finish_delivery(
+        self, history_id: int, status: str, message_id: str | None = None, error: str | None = None
+    ) -> None:
+        self.execute(
+            "UPDATE delivery_history SET status=?, message_id=COALESCE(?, message_id), "
+            "error=?, updated_at=? WHERE id=?",
+            (status, message_id, (error or "")[:1000] if error else None, iso(), history_id),
+        )
 
     # JSON helpers ---------------------------------------------------------
     @staticmethod

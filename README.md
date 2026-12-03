@@ -168,6 +168,12 @@ docker compose --profile telegram-local up -d
 
 Set `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` in `.env`, then point **Bot API base** at `http://telegram-bot-api:8081`. Delivery failures keep the artifact and can be retried from History without rebuilding. Telegram delivery is covered by a mock Bot API test; a real bot token is required for production delivery.
 
+### Delivery idempotency
+
+`data/patchdeck.db` contains a `delivery_history` ledger keyed by **artifact SHA-256 + chat ID + forum topic ID**. A successful upload is recorded before the job is considered complete; after a restart, container recreation, redeployment or migration the same APK is never uploaded to the same destination again. The ledger survives artifact retention because it is not tied to the artifact file.
+
+Legacy `deliveries` rows with `status=sent` are backfilled automatically on startup. Failed deliveries can be retried; an interrupted `sending` entry is deliberately not auto-resent because the upload may have reached Telegram before the process died. The per-artifact view is exposed at `GET /api/artifacts/{id}/deliveries`.
+
 ## REST API
 
 All endpoints except `/api/health` need `Authorization: Bearer <token>`. JSON errors have the shape `{"error": {"code": "...", "message": "..."}}`.
@@ -190,6 +196,7 @@ All endpoints except `/api/health` need `Authorization: Bearer <token>`. JSON er
 | GET | `/api/jobs/{id}` | job detail, result, artifact, deliveries |
 | GET | `/api/jobs/{id}/log` | log (`?full=1` for the whole file) |
 | POST | `/api/jobs/{id}/retry-delivery` | retry Telegram delivery |
+| GET | `/api/artifacts/{id}/deliveries` | persistent per-destination delivery ledger |
 | GET | `/api/artifacts/{id}/download` | download signed APK |
 | POST | `/api/uploads` | raw APK upload (`X-Filename` header) |
 | GET/PATCH | `/api/settings` | global settings (token redacted) |
@@ -262,6 +269,25 @@ docker compose up -d
 ```
 
 The data volume and keystore stay in place. Pin a new Morphe CLI version in the `Dockerfile` build args when you intentionally upgrade the patcher; changing it changes the build fingerprint and triggers one rebuild per profile.
+
+## Migrating an installation
+
+Treat `data/` as the complete state: `patchdeck.db` (profiles, jobs, artifacts, **delivery ledger**), `keystore.jks` + `keystore.pass`, `bundles/`, `artifacts/`, `uploads/`, `logs/`, and `api_token`. Copy it only while the source service is stopped so SQLite WAL is not split across two hosts:
+
+```bash
+# old host
+cd /path/to/patchdeck
+docker compose stop patchdeck
+tar czf /tmp/patchdeck-data.tgz -C . data
+sha256sum /tmp/patchdeck-data.tgz
+
+# new host — same or newer PatchDeck version
+tar xzf patchdeck-data.tgz -C /path/to/patchdeck
+chmod 600 data/keystore.pass data/api_token
+docker compose up -d
+```
+
+Verify `/api/health`, the profile list, and `GET /api/artifacts/{id}/deliveries` before enabling the scheduler on the new host. **Never run both schedulers at once**: stop the old container first, or set every old profile to `schedule=disabled`. After the new instance is verified, remove the old deployment and keep the tarball as a rollback. The delivery ledger is enforced inside the copied database, so even a migrated artifact with the same SHA-256 will not be re-uploaded to a destination that already received it.
 
 ## Measured on the test VPS
 

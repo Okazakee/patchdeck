@@ -378,6 +378,19 @@ class Api:
             )
             return {"artifacts": [self.artifact_view(row) for row in rows]}
 
+        @r("GET", r"/api/artifacts/(?P<aid>\d+)/deliveries")
+        def artifacts_deliveries(req, aid):
+            row = self.ctx.db.query_one("SELECT * FROM artifacts WHERE id=?", (int(aid),))
+            if not row:
+                raise ApiError(404, "Artifact not found", "not_found")
+            history = self.ctx.db.query(
+                "SELECT * FROM delivery_history WHERE artifact_id=? OR artifact_sha256=? ORDER BY id",
+                (row["id"], row["sha256"]),
+            )
+            for item in history:
+                item["destination"] = self.ctx.db.loads(item.pop("destination_json", "{}"), {})
+            return {"artifact": self.artifact_view(row), "deliveries": history}
+
         @r("GET", r"/api/artifacts/(?P<aid>\d+)/download")
         def artifacts_download(req, aid):
             row = self.ctx.db.query_one("SELECT * FROM artifacts WHERE id=?", (int(aid),))

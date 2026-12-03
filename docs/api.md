@@ -89,6 +89,8 @@ Uploads are validated again by the build pipeline (package, version, ABI, signat
 
 ## Artifacts
 
+`GET /api/artifacts/{id}/deliveries` returns the persistent delivery ledger for an artifact: one row per exact APK SHA-256 and Telegram destination (`chat_id` + optional `message_thread_id`), including `sent`/`failed`/`sending`, attempts and `message_id`. The ledger is stored in SQLite and is included in `data/` backups and migrations.
+
 `GET /api/artifacts/{id}/download` streams the signed APK. `POST /api/artifacts/{id}/deliver` queues a Telegram delivery retry. Failed Telegram delivery never removes the artifact.
 
 ## Settings
